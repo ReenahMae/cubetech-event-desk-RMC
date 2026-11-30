@@ -1,11 +1,17 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import session from 'express-session';
 import bcrypt from 'bcryptjs';
 import { supabase, seedDatabaseIfEmpty } from './db.js';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const distPath = path.join(__dirname, '..', 'dist');
+
 const app = express();
 const PORT = process.env.PORT || 3001;
 
+app.set('trust proxy', 1);
 app.use(express.json());
 app.use(
   session({
@@ -15,6 +21,7 @@ app.use(
     cookie: {
       httpOnly: true,
       sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
       maxAge: 1000 * 60 * 60 * 8,
     },
   })
@@ -297,6 +304,15 @@ app.get('/api/staff/events/:eventId/attendees', requireStaff, async (req, res) =
     },
     attendees,
   });
+});
+
+// Serve Vite production build & client-side routes
+app.use(express.static(distPath));
+app.use((req, res) => {
+  if (req.path.startsWith('/api')) {
+    return res.status(404).json({ error: 'API route not found' });
+  }
+  res.sendFile(path.join(distPath, 'index.html'));
 });
 
 seedDatabaseIfEmpty()
