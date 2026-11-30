@@ -1,13 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
-import { checkInTicket } from '../../services/eventService.js';
+import {
+  ArrowRight,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+  Users,
+  RotateCcw,
+} from 'lucide-react';
+import {
+  checkInTicket,
+  getEventAttendees,
+  undoCheckIn,
+} from '../../services/eventService.js';
 import { formatCebuDate, formatCebuTime, formatCebuDateTime } from '../../utils/formatters.js';
 
-export default function StaffCheckInView({ events, staffUser }) {
+export default function StaffCheckInView({ events, staffUser, onRefresh }) {
   const [selectedEventId, setSelectedEventId] = useState(events[0]?.id || '');
   const [ticketCode, setTicketCode] = useState('');
   const [scanResult, setScanResult] = useState(null);
+  const [totals, setTotals] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [undoing, setUndoing] = useState(false);
   const inputRef = useRef(null);
 
   useEffect(() => {
@@ -15,6 +28,13 @@ export default function StaffCheckInView({ events, staffUser }) {
       setSelectedEventId(events[0].id);
     }
   }, [events, selectedEventId]);
+
+  useEffect(() => {
+    if (!selectedEventId) return;
+    getEventAttendees(selectedEventId)
+      .then((res) => setTotals(res.totals))
+      .catch(() => setTotals(null));
+  }, [selectedEventId]);
 
   const handleCheckIn = async (e) => {
     e.preventDefault();
@@ -26,10 +46,35 @@ export default function StaffCheckInView({ events, staffUser }) {
         ticket_code: ticketCode.trim(),
       });
       setScanResult(outcome);
+      if (outcome.totals) {
+        setTotals(outcome.totals);
+      }
+      if (outcome.result === 'checked_in' && onRefresh) {
+        onRefresh();
+      }
       setTicketCode('');
       inputRef.current?.focus();
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleUndo = async () => {
+    if (!scanResult?.registration_id) return;
+    setUndoing(true);
+    try {
+      await undoCheckIn(scanResult.registration_id);
+      const updated = await getEventAttendees(selectedEventId);
+      setTotals(updated.totals);
+      setScanResult({
+        result: 'undone',
+        attendee_name: scanResult.attendee_name,
+        ticket_code: scanResult.ticket_code,
+      });
+      if (onRefresh) onRefresh();
+      inputRef.current?.focus();
+    } finally {
+      setUndoing(false);
     }
   };
 
@@ -42,7 +87,23 @@ export default function StaffCheckInView({ events, staffUser }) {
           </div>
           <span className="text-[11px] text-slate-400">Signed in as {staffUser.username}</span>
         </div>
-        <h1 className="text-2xl font-extrabold text-slate-900 mb-1">Check in attendees</h1>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
+          <h1 className="text-2xl font-extrabold text-slate-900">Check in attendees</h1>
+
+          {totals && (
+            <div
+              aria-live="polite"
+              className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-extrabold"
+            >
+              <Users className="w-3.5 h-3.5 text-emerald-600" />
+              <span>
+                {totals.checked_in} / {totals.registered} checked in
+              </span>
+            </div>
+          )}
+        </div>
+
         <p className="text-xs text-slate-500 mb-6">
           Select the active event, then scan or type the attendee's ticket code.
         </p>
@@ -95,31 +156,96 @@ export default function StaffCheckInView({ events, staffUser }) {
         {scanResult && (
           <div className="mt-6" role="status" aria-live="polite">
             {scanResult.result === 'checked_in' && (
-              <div className="p-5 rounded-2xl bg-emerald-50 border-2 border-emerald-500 text-emerald-950 flex items-start gap-3.5">
-                <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
-                <div>
-                  <div className="text-base font-extrabold text-emerald-800">
-                    Checked in — {scanResult.attendee_name}
+              <div className="p-5 rounded-2xl bg-emerald-50 border-2 border-emerald-500 text-emerald-950 flex items-start justify-between gap-3.5">
+                <div className="flex items-start gap-3.5">
+                  <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-base font-extrabold text-emerald-800">
+                      Checked in — {scanResult.attendee_name}
+                    </div>
+                    <div className="text-xs text-emerald-700 mt-0.5">
+                      Ticket <span className="font-mono font-bold">{scanResult.ticket_code}</span>{' '}
+                      verified at {formatCebuTime(scanResult.checked_in_at)} (Cebu time).
+                    </div>
                   </div>
-                  <div className="text-xs text-emerald-700 mt-0.5">
-                    Ticket <span className="font-mono font-bold">{scanResult.ticket_code}</span>{' '}
-                    verified at {formatCebuTime(scanResult.checked_in_at)} (Cebu time).
+                </div>
+                {scanResult.registration_id && (
+                  <button
+                    type="button"
+                    disabled={undoing}
+                    onClick={handleUndo}
+                    className="px-2.5 py-1.5 rounded-lg bg-white border border-emerald-300 hover:bg-emerald-100/60 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    {undoing ? 'Undoing...' : 'Undo'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {scanResult.result === 'already_checked_in' && (
+              <div className="p-5 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 flex items-start justify-between gap-3.5">
+                <div className="flex items-start gap-3.5">
+                  <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-base font-extrabold text-amber-800">
+                      Already checked in — {scanResult.attendee_name}
+                    </div>
+                    <div className="text-xs text-amber-800 mt-0.5">
+                      First checked in at{' '}
+                      <strong>{formatCebuDateTime(scanResult.checked_in_at)}</strong> (Cebu time).
+                    </div>
+                  </div>
+                </div>
+                {scanResult.registration_id && (
+                  <button
+                    type="button"
+                    disabled={undoing}
+                    onClick={handleUndo}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-100/60 text-amber-900 text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    {undoing ? 'Undoing...' : 'Undo'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {scanResult.result === 'undone' && (
+              <div className="p-5 rounded-2xl bg-sky-50 border-2 border-sky-400 text-sky-950 flex items-start gap-3.5">
+                <RotateCcw className="w-6 h-6 text-[#0077E6] shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-base font-extrabold text-[#0077E6]">
+                    Check-in undone — {scanResult.attendee_name}
+                  </div>
+                  <div className="text-xs text-slate-600 mt-0.5">
+                    Ticket <span className="font-mono font-bold">{scanResult.ticket_code}</span> has
+                    been reverted to Confirmed and can be checked in again.
                   </div>
                 </div>
               </div>
             )}
 
-            {scanResult.result === 'already_checked_in' && (
+            {scanResult.result === 'waitlisted' && (
               <div className="p-5 rounded-2xl bg-amber-50 border-2 border-amber-400 text-amber-950 flex items-start gap-3.5">
                 <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
                 <div>
                   <div className="text-base font-extrabold text-amber-800">
-                    Already checked in — {scanResult.attendee_name}
+                    {scanResult.message} — {scanResult.attendee_name}
                   </div>
-                  <div className="text-xs text-amber-800 mt-0.5">
-                    First checked in at{' '}
-                    <strong>{formatCebuDateTime(scanResult.checked_in_at)}</strong> (Cebu time).
+                  <div className="text-xs text-amber-800 mt-0.5">{scanResult.detail}</div>
+                </div>
+              </div>
+            )}
+
+            {scanResult.result === 'cancelled' && (
+              <div className="p-5 rounded-2xl bg-red-50 border-2 border-red-500 text-red-950 flex items-start gap-3.5">
+                <XCircle className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-base font-extrabold text-red-800">
+                    {scanResult.message} — {scanResult.attendee_name}
                   </div>
+                  <div className="text-xs text-red-700 mt-0.5">{scanResult.detail}</div>
                 </div>
               </div>
             )}

@@ -1,5 +1,14 @@
 import React from 'react';
-import { Calendar, Ticket, Lock, ArrowRight, QrCode, ClipboardList, LogOut } from 'lucide-react';
+import {
+  Calendar,
+  Ticket,
+  Lock,
+  ArrowRight,
+  QrCode,
+  ClipboardList,
+  LogOut,
+  LayoutDashboard,
+} from 'lucide-react';
 import CubeTechCube from './CubeTechCube.jsx';
 
 export default function Navbar({ view, isStaffView, staffUser, navigate, onLogout }) {
@@ -54,7 +63,7 @@ export default function Navbar({ view, isStaffView, staffUser, navigate, onLogou
               type="button"
               onClick={() =>
                 staffUser
-                  ? navigate('staff-checkin', '/staff/checkin')
+                  ? navigate('staff-dashboard', '/staff/dashboard')
                   : navigate('staff-login', '/staff/login')
               }
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-[#0077E6] hover:bg-[#0284C7] text-white shadow-sm transition"
@@ -65,7 +74,19 @@ export default function Navbar({ view, isStaffView, staffUser, navigate, onLogou
             </button>
           </nav>
         ) : (
-          <nav className="flex items-center gap-2">
+          <nav className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigate('staff-dashboard', '/staff/dashboard')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
+                view === 'staff-dashboard'
+                  ? 'bg-sky-50 text-[#0284C7]'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <LayoutDashboard className="w-3.5 h-3.5" />
+              Dashboard
+            </button>
             <button
               type="button"
               onClick={() => navigate('staff-checkin', '/staff/checkin')}
@@ -89,6 +110,18 @@ export default function Navbar({ view, isStaffView, staffUser, navigate, onLogou
             >
               <ClipboardList className="w-3.5 h-3.5" />
               Attendee List
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('staff-events', '/staff/events')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
+                view === 'staff-events'
+                  ? 'bg-sky-50 text-[#0284C7]'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              Manage Events
             </button>
             <button
               type="button"

@@ -95,7 +95,7 @@ export default function EventsView({
             const today = isCebuToday(ev.starts_at);
             const gradient = BANNER_STYLES[ev.banner_theme] || BANNER_STYLES.sky;
             const badgeColor = ev.is_full
-              ? 'text-slate-500'
+              ? 'text-amber-700'
               : BADGE_TEXT_STYLES[ev.banner_theme] || 'text-[#0284C7]';
 
             return (
@@ -114,7 +114,7 @@ export default function EventsView({
                     <span
                       className={`absolute z-10 top-3.5 left-3.5 bg-white/95 ${badgeColor} text-[9px] font-bold tracking-wider uppercase px-2.5 py-1 rounded-md shadow-2xs`}
                     >
-                      {ev.is_full ? 'FULL' : ev.category}
+                      {ev.is_full ? 'FULL · WAITLIST' : ev.category}
                     </span>
 
                     <div className="relative z-10 w-20 h-20 rounded-full bg-white shadow-sm flex items-center justify-center">
@@ -168,29 +168,35 @@ export default function EventsView({
                 {/* Card Footer */}
                 <div className="px-5 py-4 border-t border-slate-100 flex items-center justify-between gap-2">
                   <div>
-                    <div className="text-xs font-bold text-slate-800">
-                      {ev.is_full ? 'No spots left' : `${ev.spots_left} spots left`}
+                    <div
+                      className={`text-xs font-bold ${
+                        ev.is_full ? 'text-amber-700' : 'text-slate-800'
+                      }`}
+                    >
+                      {ev.is_full ? 'Full · Waitlist open' : `${ev.spots_left} spots left`}
                     </div>
                     <div className="text-[10px] text-slate-400">
                       {ev.registered_count} of {ev.capacity} registered
+                      {ev.is_full && ev.waitlist_count > 0 ? ` · ${ev.waitlist_count} waiting` : ''}
                     </div>
                   </div>
 
                   <button
                     type="button"
-                    disabled={ev.is_full}
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (!ev.is_full) onOpenRegister(ev);
+                      onOpenRegister(ev);
                     }}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition ${
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition shadow-2xs ${
                       ev.is_full
-                        ? 'bg-[#8CC5F8] text-white cursor-not-allowed'
-                        : 'bg-[#0077E6] hover:bg-[#0284C7] text-white shadow-2xs'
+                        ? 'bg-amber-500 hover:bg-amber-600 text-white'
+                        : 'bg-[#0077E6] hover:bg-[#0284C7] text-white'
                     }`}
                   >
                     {ev.is_full ? (
-                      'Full'
+                      <>
+                        Join Waitlist <ArrowRight className="w-3.5 h-3.5" />
+                      </>
                     ) : (
                       <>
                         Register <ArrowRight className="w-3.5 h-3.5" />

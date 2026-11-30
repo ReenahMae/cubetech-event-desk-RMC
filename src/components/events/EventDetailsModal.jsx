@@ -14,8 +14,12 @@ export default function EventDetailsModal({ event, onClose, onProceedToRegister 
       >
         <div className="flex items-start justify-between gap-3 mb-3">
           <div>
-            <span className="inline-block text-[10px] font-bold tracking-widest uppercase text-[#0077E6] mb-1">
-              {event.is_full ? 'FULL EVENT' : event.category}
+            <span
+              className={`inline-block text-[10px] font-bold tracking-widest uppercase mb-1 ${
+                event.is_full ? 'text-amber-600' : 'text-[#0077E6]'
+              }`}
+            >
+              {event.is_full ? 'FULL EVENT · WAITLIST OPEN' : event.category}
             </span>
             <h3 className="text-xl font-bold text-slate-900">{event.title}</h3>
           </div>
@@ -49,7 +53,9 @@ export default function EventDetailsModal({ event, onClose, onProceedToRegister 
             <Users className="w-4 h-4 text-[#0077E6]" />
             <span className="font-medium">
               {event.is_full
-                ? `Full (${event.registered_count} of ${event.capacity} registered)`
+                ? `Full (${event.registered_count} of ${event.capacity} registered${
+                    event.waitlist_count > 0 ? ` · ${event.waitlist_count} on waitlist` : ''
+                  })`
                 : `${event.spots_left} of ${event.capacity} spots left`}
             </span>
           </div>
@@ -65,16 +71,17 @@ export default function EventDetailsModal({ event, onClose, onProceedToRegister 
           </button>
           <button
             type="button"
-            disabled={event.is_full}
             onClick={() => onProceedToRegister(event)}
-            className={`flex-1 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 ${
+            className={`flex-1 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm text-white ${
               event.is_full
-                ? 'bg-[#8CC5F8] text-white cursor-not-allowed'
-                : 'bg-[#0077E6] hover:bg-[#0284C7] text-white shadow-sm'
+                ? 'bg-amber-500 hover:bg-amber-600'
+                : 'bg-[#0077E6] hover:bg-[#0284C7]'
             }`}
           >
             {event.is_full ? (
-              'Full'
+              <>
+                Join Waitlist <ArrowRight className="w-3.5 h-3.5" />
+              </>
             ) : (
               <>
                 Register <ArrowRight className="w-3.5 h-3.5" />

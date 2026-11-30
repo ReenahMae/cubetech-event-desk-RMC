@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { getEvents, getStaffMe, staffLogout } from './services/eventService.js';
+import {
+  getEvents,
+  getStaffEvents,
+  getStaffMe,
+  staffLogout,
+} from './services/eventService.js';
 import Navbar from './components/common/Navbar.jsx';
 import Footer from './components/common/Footer.jsx';
 import EventsView from './components/events/EventsView.jsx';
@@ -8,20 +13,25 @@ import RegistrationModal from './components/events/RegistrationModal.jsx';
 import TicketView from './components/tickets/TicketView.jsx';
 import FindTicketView from './components/tickets/FindTicketView.jsx';
 import StaffLoginView from './components/staff/StaffLoginView.jsx';
+import StaffDashboardView from './components/staff/StaffDashboardView.jsx';
 import StaffCheckInView from './components/staff/StaffCheckInView.jsx';
 import StaffAttendeesView from './components/staff/StaffAttendeesView.jsx';
+import StaffEventsView from './components/staff/StaffEventsView.jsx';
 
 export default function App() {
   const [view, setView] = useState(() => {
     const p = window.location.pathname;
     if (p === '/staff/login') return 'staff-login';
-    if (p === '/staff' || p === '/staff/checkin') return 'staff-checkin';
+    if (p === '/staff' || p === '/staff/dashboard') return 'staff-dashboard';
+    if (p === '/staff/checkin') return 'staff-checkin';
     if (p === '/staff/attendees') return 'staff-attendees';
+    if (p === '/staff/events') return 'staff-events';
     if (p === '/lookup') return 'lookup';
     return 'events';
   });
 
   const [events, setEvents] = useState([]);
+  const [staffEvents, setStaffEvents] = useState([]);
   const [eventSearch, setEventSearch] = useState('');
   const [loadingEvents, setLoadingEvents] = useState(true);
 
@@ -48,10 +58,24 @@ export default function App() {
     }
   };
 
+  const loadStaffEvents = async () => {
+    try {
+      const data = await getStaffEvents();
+      setStaffEvents(data);
+    } catch {
+      setStaffEvents([]);
+    }
+  };
+
+  const refreshAllEvents = async () => {
+    await Promise.all([loadEvents(), loadStaffEvents()]);
+  };
+
   const checkStaffSession = async () => {
     try {
       const data = await getStaffMe();
       setStaffUser(data.user);
+      await loadStaffEvents();
     } catch {
       setStaffUser(null);
       if (
@@ -73,10 +97,15 @@ export default function App() {
   const handleStaffLogout = async () => {
     await staffLogout();
     setStaffUser(null);
+    setStaffEvents([]);
     navigate('events', '/');
   };
 
-  const isStaffView = view === 'staff-checkin' || view === 'staff-attendees';
+  const isStaffView =
+    view === 'staff-dashboard' ||
+    view === 'staff-checkin' ||
+    view === 'staff-attendees' ||
+    view === 'staff-events';
 
   useEffect(() => {
     if (!checkingAuth && isStaffView && !staffUser) {
@@ -122,6 +151,10 @@ export default function App() {
               ticket={activeTicket}
               onBack={() => navigate('events', '/')}
               onFindAnother={() => navigate('lookup', '/lookup')}
+              onTicketUpdated={(updated) => {
+                setActiveTicket(updated);
+                refreshAllEvents();
+              }}
             />
           )}
 
@@ -138,18 +171,37 @@ export default function App() {
           {view === 'staff-login' && (
             <StaffLoginView
               onBack={() => navigate('events', '/')}
-              onLoggedIn={(user) => {
+              onLoggedIn={async (user) => {
                 setStaffUser(user);
-                navigate('staff-checkin', '/staff/checkin');
+                await loadStaffEvents();
+                navigate('staff-dashboard', '/staff/dashboard');
               }}
             />
           )}
 
-          {view === 'staff-checkin' && staffUser && (
-            <StaffCheckInView events={events} staffUser={staffUser} />
+          {view === 'staff-dashboard' && staffUser && (
+            <StaffDashboardView
+              events={staffEvents}
+              onRefresh={refreshAllEvents}
+              onNavigate={navigate}
+            />
           )}
 
-          {view === 'staff-attendees' && staffUser && <StaffAttendeesView events={events} />}
+          {view === 'staff-checkin' && staffUser && (
+            <StaffCheckInView
+              events={staffEvents}
+              staffUser={staffUser}
+              onRefresh={refreshAllEvents}
+            />
+          )}
+
+          {view === 'staff-attendees' && staffUser && (
+            <StaffAttendeesView events={staffEvents} onRefresh={refreshAllEvents} />
+          )}
+
+          {view === 'staff-events' && staffUser && (
+            <StaffEventsView events={staffEvents} onRefresh={refreshAllEvents} />
+          )}
         </main>
       </div>
 
@@ -173,7 +225,7 @@ export default function App() {
           onSuccess={(ticket) => {
             setRegisterEvent(null);
             setActiveTicket(ticket);
-            loadEvents();
+            refreshAllEvents();
             navigate('ticket', '/ticket');
           }}
         />

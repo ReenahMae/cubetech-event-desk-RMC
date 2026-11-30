@@ -134,3 +134,4 @@ Open **`http://localhost:5173`** in your browser.
 | `POST` | `/api/staff/logout` | Staff | Destroy the active staff session |
 | `POST` | `/api/staff/checkin` | Staff | Validate and check in a ticket for the active event |
 | `GET` | `/api/staff/events/:eventId/attendees` | Staff | Fetch event attendance totals and searchable roster |
+**Live Demo:** https://cubetech-event-desk-rmc.onrender.com
