@@ -1,0 +1,10 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  background-color: #f8fafc;
+  color: #0f172a;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='96' viewBox='0 0 56 96'%3E%3Cg fill='none' stroke='%23cbd5e1' stroke-width='1' stroke-opacity='0.55'%3E%3Cpolygon points='28,16 56,32 28,48 0,32' fill='%236366f1' fill-opacity='0.045' stroke='none'/%3E%3Cpolygon points='0,64 28,80 0,96' fill='%236366f1' fill-opacity='0.045' stroke='none'/%3E%3Cpolygon points='56,64 28,80 56,96' fill='%236366f1' fill-opacity='0.045' stroke='none'/%3E%3Cpolygon points='0,32 28,48 28,80 0,64' fill='%230f172a' fill-opacity='0.025' stroke='none'/%3E%3Cpolygon points='56,0 28,0 28,16 56,32' fill='%230f172a' fill-opacity='0.025' stroke='none'/%3E%3Cpath d='M28 0v16M0 0l28 16L56 0M0 32l28-16 28 16M0 32l28 16 28-16M28 48v32M0 64l28 16 28-16M0 96l28-16 28 16M28 80v16M0 0v96M56 0v96'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 56px 96px;
+}
