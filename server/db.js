@@ -20,7 +20,7 @@ export const supabase = createClient(supabaseUrl, supabaseKey, {
 });
 
 export async function seedDatabaseIfEmpty() {
-  // 1. Seed default staff account (doorstaff / cube2026)
+  // 1. Seed default Organizer account (doorstaff / cube2026) and Door Staff account (gatekeeper / cube2026)
   const { count: staffCount, error: staffErr } = await supabase
     .from('staff_users')
     .select('*', { count: 'exact', head: true });
@@ -29,13 +29,39 @@ export async function seedDatabaseIfEmpty() {
 
   if (staffCount === 0) {
     const password_hash = bcrypt.hashSync('cube2026', 10);
-    const { error } = await supabase.from('staff_users').insert({
-      name: 'Demo Staff',
-      username: 'doorstaff',
-      password_hash,
-      role: 'Organizer',
-    });
+    const { error } = await supabase.from('staff_users').insert([
+      {
+        name: 'Demo Organizer',
+        username: 'doorstaff',
+        password_hash,
+        role: 'organizer',
+      },
+      {
+        name: 'Gate Check-in Staff',
+        username: 'gatekeeper',
+        password_hash,
+        role: 'door_staff',
+      },
+    ]);
     if (error) throw error;
+  } else {
+    // Ensure a door_staff account exists alongside existing organizer accounts
+    const { data: gateUser } = await supabase
+      .from('staff_users')
+      .select('id')
+      .eq('username', 'gatekeeper')
+      .maybeSingle();
+
+    if (!gateUser) {
+      const password_hash = bcrypt.hashSync('cube2026', 10);
+      const { error } = await supabase.from('staff_users').insert({
+        name: 'Gate Check-in Staff',
+        username: 'gatekeeper',
+        password_hash,
+        role: 'door_staff',
+      });
+      if (error) throw error;
+    }
   }
 
   // 2. Seed initial events and sample tickets

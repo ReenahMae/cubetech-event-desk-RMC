@@ -1,15 +1,22 @@
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import session from 'express-session';
+import rateLimit from 'express-rate-limit';
 import bcrypt from 'bcryptjs';
 import { supabase, seedDatabaseIfEmpty } from './db.js';
+import { sendTicketEmail, getLatestEmailPreview } from './mailer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distPath = path.join(__dirname, '..', 'dist');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+const TICKET_HMAC_SECRET =
+  process.env.TICKET_HMAC_SECRET ||
+  process.env.SESSION_SECRET ||
+  'cubetech-ticket-hmac-secret-2026';
 
 app.set('trust proxy', 1);
 app.use(express.json());
@@ -27,11 +34,77 @@ app.use(
   })
 );
 
+// Module 14: Rate limiters for ticket lookup and door check-in endpoints
+const ticketLookupLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many ticket lookup attempts. Please wait a minute and try again.' },
+});
+
+const staffCheckInLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many check-in requests. Slow down and try again shortly.' },
+});
+
+// Module 14: Cryptographically random + HMAC-SHA256 signed ticket code generator
+function generateSecureTicketCode(codePrefix) {
+  const prefix = (codePrefix || 'EVT').toUpperCase();
+  const nonce = crypto.randomBytes(5).toString('hex').toUpperCase();
+  const payload = `${prefix}-${nonce}`;
+  const sig = crypto
+    .createHmac('sha256', TICKET_HMAC_SECRET)
+    .update(payload)
+    .digest('hex')
+    .slice(0, 8)
+    .toUpperCase();
+  return `${payload}-${sig}`;
+}
+
+function isPlausibleTicketCode(code) {
+  if (!code || typeof code !== 'string') return false;
+  const trimmed = code.trim().toUpperCase();
+  return /^[A-Z0-9]{2,10}-[A-Z0-9]{6,12}(-[A-F0-9]{8})?$/.test(trimmed);
+}
+
 function requireStaff(req, res, next) {
   if (!req.session?.staffUser) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   next();
+}
+
+function requireOrganizer(req, res, next) {
+  if (!req.session?.staffUser) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  if (req.session.staffUser.role !== 'organizer') {
+    return res.status(403).json({
+      error: 'Forbidden: Only Organizer accounts can perform this action.',
+    });
+  }
+  next();
+}
+
+async function recordAuditLog(staffUser, action, targetId, details = '') {
+  try {
+    const { error } = await supabase.from('audit_logs').insert({
+      staff_user_id: staffUser?.id || null,
+      staff_username: staffUser?.username || 'system',
+      action,
+      target_id: String(targetId),
+      details,
+    });
+    if (error) {
+      console.error('[AuditLog] Insert error:', error.message);
+    }
+  } catch (err) {
+    console.error('[AuditLog] Failed to record:', err.message);
+  }
 }
 
 async function getWaitlistPosition(eventId, registrationId) {
@@ -47,7 +120,7 @@ async function getWaitlistPosition(eventId, registrationId) {
   return idx >= 0 ? idx + 1 : null;
 }
 
-// 1. GET /api/events (attendees only see Published events)
+// 1. GET /api/events
 app.get('/api/events', async (req, res) => {
   const { data: events, error: eventsErr } = await supabase
     .from('events')
@@ -55,18 +128,14 @@ app.get('/api/events', async (req, res) => {
     .eq('status', 'Published')
     .order('id', { ascending: true });
 
-  if (eventsErr) {
-    return res.status(500).json({ error: eventsErr.message });
-  }
+  if (eventsErr) return res.status(500).json({ error: eventsErr.message });
 
   const { data: allRegs, error: regsErr } = await supabase
     .from('registrations')
     .select('event_id, status')
     .in('status', ['Confirmed', 'Checked in', 'Waitlisted']);
 
-  if (regsErr) {
-    return res.status(500).json({ error: regsErr.message });
-  }
+  if (regsErr) return res.status(500).json({ error: regsErr.message });
 
   const countByEvent = {};
   const waitlistByEvent = {};
@@ -93,7 +162,7 @@ app.get('/api/events', async (req, res) => {
   res.json(enriched);
 });
 
-// 2. POST /api/events/:eventId/register (auto-waitlists when full)
+// 2. POST /api/events/:eventId/register (atomic + email confirmation)
 app.post('/api/events/:eventId/register', async (req, res) => {
   const eventId = Number(req.params.eventId);
   const full_name = (req.body.full_name || '').trim();
@@ -104,97 +173,69 @@ app.post('/api/events/:eventId/register', async (req, res) => {
     return res.status(400).json({ error: 'All fields are required.' });
   }
 
-  const { data: event, error: eventErr } = await supabase
+  const { data: eventMeta, error: metaErr } = await supabase
     .from('events')
-    .select('*')
+    .select('id, code_prefix')
     .eq('id', eventId)
     .maybeSingle();
 
-  if (eventErr) return res.status(500).json({ error: eventErr.message });
-  if (!event) return res.status(404).json({ error: 'Event not found.' });
+  if (metaErr) return res.status(500).json({ error: metaErr.message });
+  if (!eventMeta) return res.status(404).json({ error: 'Event not found.' });
 
-  if (event.status !== 'Published') {
-    return res.status(409).json({
-      error:
-        event.status === 'Closed'
-          ? 'This event is closed and no longer accepting registrations.'
-          : 'This event is not open for registration.',
-    });
-  }
+  const ticket_code = generateSecureTicketCode(eventMeta.code_prefix);
 
-  // Check duplicate active email for this event
-  const { data: existingRegs } = await supabase
-    .from('registrations')
-    .select('id, email, status')
-    .eq('event_id', eventId);
+  const { data: rpcResult, error: rpcErr } = await supabase.rpc('register_attendee_atomic', {
+    p_event_id: eventId,
+    p_full_name: full_name,
+    p_email: email,
+    p_mobile: mobile,
+    p_ticket_code: ticket_code,
+  });
 
-  const dup = (existingRegs || []).find(
-    (r) =>
-      r.status !== 'Cancelled' &&
-      r.email.toLowerCase() === email.toLowerCase()
-  );
-  if (dup) {
-    const msg =
-      dup.status === 'Waitlisted'
-        ? 'This email is already on the waitlist for this event.'
-        : 'This email is already registered for this event.';
-    return res.status(409).json({
-      error: msg,
-      fieldErrors: { email: msg },
-    });
-  }
-
-  // Check active confirmed capacity
-  const { count: activeCount } = await supabase
-    .from('registrations')
-    .select('*', { count: 'exact', head: true })
-    .eq('event_id', eventId)
-    .in('status', ['Confirmed', 'Checked in']);
-
-  const isFull = (activeCount || 0) >= event.capacity;
-  const assignedStatus = isFull ? 'Waitlisted' : 'Confirmed';
-
-  const randomCode = Math.random().toString(36).substring(2, 8).toUpperCase();
-  const ticket_code = `${event.code_prefix}-${randomCode}`;
-  const registered_at = new Date().toISOString();
-
-  const { data: newReg, error: insertErr } = await supabase
-    .from('registrations')
-    .insert({
-      event_id: eventId,
-      full_name,
-      email,
-      mobile,
-      ticket_code,
-      status: assignedStatus,
-      registered_at,
-      checked_in_at: null,
-    })
-    .select()
-    .single();
-
-  if (insertErr) {
-    if (insertErr.code === '23505') {
+  if (rpcErr) {
+    if (rpcErr.code === '23505') {
       return res.status(409).json({
         error: 'This email is already registered for this event.',
         fieldErrors: { email: 'This email is already registered for this event.' },
       });
     }
-    return res.status(500).json({ error: insertErr.message });
+    return res.status(500).json({ error: rpcErr.message });
   }
 
-  const waitlist_position =
-    assignedStatus === 'Waitlisted'
-      ? await getWaitlistPosition(eventId, newReg.id)
-      : null;
+  if (rpcResult?.error) {
+    const statusCode = rpcResult.code || 409;
+    return res.status(statusCode).json({
+      error: rpcResult.error,
+      ...(rpcResult.duplicate ? { fieldErrors: { email: rpcResult.error } } : {}),
+    });
+  }
 
-  res.status(201).json({ ...newReg, event, waitlist_position });
+  const waitlist_position = rpcResult.waitlist_position ?? null;
+
+  // Module 15: Send confirmation / waitlist email with QR code
+  const emailResult = await sendTicketEmail({
+    type: 'registration',
+    registration: rpcResult.registration,
+    event: rpcResult.event,
+    waitlistPosition: waitlist_position,
+  });
+
+  res.status(201).json({
+    ...rpcResult.registration,
+    event: rpcResult.event,
+    waitlist_position,
+    email_preview_url: emailResult.previewUrl || null,
+  });
 });
 
 // 3. POST /api/tickets/lookup
-app.post('/api/tickets/lookup', async (req, res) => {
+app.post('/api/tickets/lookup', ticketLookupLimiter, async (req, res) => {
   const ticket_code = (req.body.ticket_code || '').trim().toUpperCase();
   const email = (req.body.email || '').trim().toLowerCase();
+
+  if (!isPlausibleTicketCode(ticket_code) || !email) {
+    return res.status(404).json({ error: 'Ticket not found' });
+  }
 
   const { data: reg, error } = await supabase
     .from('registrations')
@@ -221,8 +262,8 @@ app.post('/api/tickets/lookup', async (req, res) => {
   res.json({ ...reg, event, waitlist_position });
 });
 
-// 3b. POST /api/tickets/cancel (attendee self-cancellation using ticket code + email)
-app.post('/api/tickets/cancel', async (req, res) => {
+// 3b. POST /api/tickets/cancel
+app.post('/api/tickets/cancel', ticketLookupLimiter, async (req, res) => {
   const ticket_code = (req.body.ticket_code || '').trim().toUpperCase();
   const email = (req.body.email || '').trim().toLowerCase();
 
@@ -292,7 +333,7 @@ app.post('/api/staff/login', async (req, res) => {
     id: staff.id,
     name: staff.name,
     username: staff.username,
-    role: staff.role,
+    role: staff.role === 'door_staff' ? 'door_staff' : 'organizer',
   };
   req.session.staffUser = user;
   res.json({ user });
@@ -310,10 +351,18 @@ app.post('/api/staff/logout', (req, res) => {
   });
 });
 
-// 7. POST /api/staff/checkin
-app.post('/api/staff/checkin', requireStaff, async (req, res) => {
+// 7. POST /api/staff/checkin (both organizer and door_staff allowed)
+app.post('/api/staff/checkin', requireStaff, staffCheckInLimiter, async (req, res) => {
   const event_id = Number(req.body.event_id);
   const ticket_code = (req.body.ticket_code || '').trim().toUpperCase();
+
+  if (!isPlausibleTicketCode(ticket_code)) {
+    return res.json({
+      result: 'invalid',
+      message: 'Invalid ticket',
+      detail: 'Ticket code format is invalid or forged.',
+    });
+  }
 
   const { data: reg, error } = await supabase
     .from('registrations')
@@ -367,12 +416,38 @@ app.post('/api/staff/checkin', requireStaff, async (req, res) => {
   }
 
   const checked_in_at = new Date().toISOString();
-  const { error: updateErr } = await supabase
+  const { data: updatedRows, error: updateErr } = await supabase
     .from('registrations')
     .update({ status: 'Checked in', checked_in_at })
-    .eq('id', reg.id);
+    .eq('id', reg.id)
+    .eq('status', 'Confirmed')
+    .select();
 
   if (updateErr) return res.status(500).json({ error: updateErr.message });
+
+  if (!updatedRows || updatedRows.length === 0) {
+    const { data: latestReg } = await supabase
+      .from('registrations')
+      .select('*')
+      .eq('id', reg.id)
+      .single();
+
+    return res.json({
+      result: 'already_checked_in',
+      message: 'Already checked in',
+      registration_id: reg.id,
+      attendee_name: reg.full_name,
+      ticket_code: reg.ticket_code,
+      checked_in_at: latestReg?.checked_in_at || checked_in_at,
+    });
+  }
+
+  await recordAuditLog(
+    req.session.staffUser,
+    'CHECK_IN',
+    reg.ticket_code,
+    `Checked in ${reg.full_name} (Event #${event_id})`
+  );
 
   const { data: eventRegs } = await supabase
     .from('registrations')
@@ -471,7 +546,7 @@ app.get('/api/staff/events/:eventId/attendees', requireStaff, async (req, res) =
   });
 });
 
-// 9. GET /api/staff/events (all statuses + Module 10 dashboard metrics)
+// 9. GET /api/staff/events
 app.get('/api/staff/events', requireStaff, async (req, res) => {
   const { data: events, error: eventsErr } = await supabase
     .from('events')
@@ -530,8 +605,8 @@ app.get('/api/staff/events', requireStaff, async (req, res) => {
   res.json(enriched);
 });
 
-// 10. POST /api/staff/events (create event)
-app.post('/api/staff/events', requireStaff, async (req, res) => {
+// 10. POST /api/staff/events (Organizer only)
+app.post('/api/staff/events', requireOrganizer, async (req, res) => {
   const title = (req.body.title || '').trim();
   const description = (req.body.description || '').trim();
   const venue = (req.body.venue || '').trim();
@@ -592,6 +667,13 @@ app.post('/api/staff/events', requireStaff, async (req, res) => {
 
   if (insertErr) return res.status(500).json({ error: insertErr.message });
 
+  await recordAuditLog(
+    req.session.staffUser,
+    'EVENT_CREATED',
+    `Event #${created.id}`,
+    `Created "${created.title}" (${created.status}, capacity ${created.capacity})`
+  );
+
   res.status(201).json({
     ...created,
     registered_count: 0,
@@ -606,8 +688,8 @@ app.post('/api/staff/events', requireStaff, async (req, res) => {
   });
 });
 
-// 11. PATCH /api/staff/events/:eventId (edit or close event)
-app.patch('/api/staff/events/:eventId', requireStaff, async (req, res) => {
+// 11. PATCH /api/staff/events/:eventId (Organizer only)
+app.patch('/api/staff/events/:eventId', requireOrganizer, async (req, res) => {
   const eventId = Number(req.params.eventId);
   const title = (req.body.title || '').trim();
   const description = (req.body.description || '').trim();
@@ -675,6 +757,13 @@ app.patch('/api/staff/events/:eventId', requireStaff, async (req, res) => {
 
   if (updateErr) return res.status(500).json({ error: updateErr.message });
 
+  await recordAuditLog(
+    req.session.staffUser,
+    'EVENT_UPDATED',
+    `Event #${updated.id}`,
+    `Updated "${updated.title}" (${updated.status}, capacity ${updated.capacity})`
+  );
+
   const registered_count = activeCount || 0;
   res.json({
     ...updated,
@@ -684,8 +773,8 @@ app.patch('/api/staff/events/:eventId', requireStaff, async (req, res) => {
   });
 });
 
-// 12. POST /api/staff/registrations/:regId/promote (promote #1 on waitlist)
-app.post('/api/staff/registrations/:regId/promote', requireStaff, async (req, res) => {
+// 12. POST /api/staff/registrations/:regId/promote (Organizer only + sends promotion email)
+app.post('/api/staff/registrations/:regId/promote', requireOrganizer, async (req, res) => {
   const regId = Number(req.params.regId);
 
   const { data: reg, error: regErr } = await supabase
@@ -718,7 +807,7 @@ app.post('/api/staff/registrations/:regId/promote', requireStaff, async (req, re
 
   const { data: event } = await supabase
     .from('events')
-    .select('capacity')
+    .select('*')
     .eq('id', reg.event_id)
     .single();
 
@@ -743,11 +832,29 @@ app.post('/api/staff/registrations/:regId/promote', requireStaff, async (req, re
 
   if (updateErr) return res.status(500).json({ error: updateErr.message });
 
-  res.json({ ok: true, registration: promoted });
+  await recordAuditLog(
+    req.session.staffUser,
+    'WAITLIST_PROMOTED',
+    promoted.ticket_code,
+    `Promoted ${promoted.full_name} from waitlist (Event #${promoted.event_id})`
+  );
+
+  // Module 15: Send waitlist promotion email with QR code
+  const emailResult = await sendTicketEmail({
+    type: 'promoted',
+    registration: promoted,
+    event,
+  });
+
+  res.json({
+    ok: true,
+    registration: promoted,
+    email_preview_url: emailResult.previewUrl || null,
+  });
 });
 
-// 13. POST /api/staff/registrations/:regId/cancel (staff cancels a registration)
-app.post('/api/staff/registrations/:regId/cancel', requireStaff, async (req, res) => {
+// 13. POST /api/staff/registrations/:regId/cancel (Organizer only)
+app.post('/api/staff/registrations/:regId/cancel', requireOrganizer, async (req, res) => {
   const regId = Number(req.params.regId);
 
   const { data: reg, error: regErr } = await supabase
@@ -781,10 +888,17 @@ app.post('/api/staff/registrations/:regId/cancel', requireStaff, async (req, res
 
   if (updateErr) return res.status(500).json({ error: updateErr.message });
 
+  await recordAuditLog(
+    req.session.staffUser,
+    'REGISTRATION_CANCELLED',
+    cancelled.ticket_code,
+    `Cancelled registration for ${cancelled.full_name} (Event #${cancelled.event_id})`
+  );
+
   res.json({ ok: true, registration: cancelled });
 });
 
-// 14. POST /api/staff/registrations/:regId/undo-checkin (revert Checked in -> Confirmed)
+// 14. POST /api/staff/registrations/:regId/undo-checkin (both roles allowed; audited)
 app.post('/api/staff/registrations/:regId/undo-checkin', requireStaff, async (req, res) => {
   const regId = Number(req.params.regId);
 
@@ -812,7 +926,30 @@ app.post('/api/staff/registrations/:regId/undo-checkin', requireStaff, async (re
 
   if (updateErr) return res.status(500).json({ error: updateErr.message });
 
+  await recordAuditLog(
+    req.session.staffUser,
+    'UNDO_CHECK_IN',
+    reverted.ticket_code,
+    `Undid check-in for ${reverted.full_name} (Event #${reverted.event_id})`
+  );
+
   res.json({ ok: true, registration: reverted });
+});
+
+// 15. GET /api/staff/audit-logs (Organizer only)
+app.get('/api/staff/audit-logs', requireOrganizer, async (req, res) => {
+  const { data: logs, error } = await supabase
+    .from('audit_logs')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(100);
+
+  if (error) return res.status(500).json({ error: error.message });
+
+  res.json({
+    logs: logs || [],
+    latest_email_preview_url: getLatestEmailPreview(),
+  });
 });
 
 // Serve Vite production build & client-side routes

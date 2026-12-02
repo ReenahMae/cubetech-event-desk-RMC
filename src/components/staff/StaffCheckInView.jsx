@@ -13,6 +13,7 @@ import {
   undoCheckIn,
 } from '../../services/eventService.js';
 import { formatCebuDate, formatCebuTime, formatCebuDateTime } from '../../utils/formatters.js';
+import QrCameraScanner from './QrCameraScanner.jsx';
 
 export default function StaffCheckInView({ events, staffUser, onRefresh }) {
   const [selectedEventId, setSelectedEventId] = useState(events[0]?.id || '');
@@ -21,7 +22,10 @@ export default function StaffCheckInView({ events, staffUser, onRefresh }) {
   const [totals, setTotals] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [undoing, setUndoing] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [scanBusy, setScanBusy] = useState(false);
   const inputRef = useRef(null);
+  const resetTimerRef = useRef(null);
 
   useEffect(() => {
     if (!selectedEventId && events.length > 0) {
@@ -36,14 +40,26 @@ export default function StaffCheckInView({ events, staffUser, onRefresh }) {
       .catch(() => setTotals(null));
   }, [selectedEventId]);
 
-  const handleCheckIn = async (e) => {
-    e.preventDefault();
-    if (!ticketCode.trim()) return;
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    };
+  }, []);
+
+  const processTicketCode = async (rawCode, fromScanner = false) => {
+    const cleanCode = (rawCode || '').trim().toUpperCase();
+    if (!cleanCode || submitting) return;
+
     setSubmitting(true);
+    if (fromScanner) {
+      setScanBusy(true);
+      setTicketCode(cleanCode);
+    }
+
     try {
       const outcome = await checkInTicket({
         event_id: Number(selectedEventId),
-        ticket_code: ticketCode.trim(),
+        ticket_code: cleanCode,
       });
       setScanResult(outcome);
       if (outcome.totals) {
@@ -52,27 +68,52 @@ export default function StaffCheckInView({ events, staffUser, onRefresh }) {
       if (outcome.result === 'checked_in' && onRefresh) {
         onRefresh();
       }
-      setTicketCode('');
-      inputRef.current?.focus();
+      if (!fromScanner) {
+        setTicketCode('');
+        inputRef.current?.focus();
+      }
     } finally {
       setSubmitting(false);
+      if (fromScanner) {
+        if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = setTimeout(() => {
+          setTicketCode('');
+          setScanResult(null);
+          setScanBusy(false);
+        }, 5000);
+      }
     }
+  };
+
+  const handleCheckIn = async (e) => {
+    e.preventDefault();
+    await processTicketCode(ticketCode, false);
   };
 
   const handleUndo = async () => {
     if (!scanResult?.registration_id) return;
+    if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
     setUndoing(true);
     try {
       await undoCheckIn(scanResult.registration_id);
       const updated = await getEventAttendees(selectedEventId);
       setTotals(updated.totals);
+      setTicketCode('');
       setScanResult({
         result: 'undone',
         attendee_name: scanResult.attendee_name,
         ticket_code: scanResult.ticket_code,
       });
       if (onRefresh) onRefresh();
-      inputRef.current?.focus();
+      if (cameraOpen) {
+        resetTimerRef.current = setTimeout(() => {
+          setScanResult(null);
+          setScanBusy(false);
+        }, 5000);
+      } else {
+        setScanBusy(false);
+        inputRef.current?.focus();
+      }
     } finally {
       setUndoing(false);
     }
@@ -80,7 +121,7 @@ export default function StaffCheckInView({ events, staffUser, onRefresh }) {
 
   return (
     <div className="max-w-xl mx-auto">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-7">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-7">
         <div className="flex items-center justify-between mb-2">
           <div className="text-[10px] font-bold tracking-[0.15em] uppercase text-[#0077E6]">
             DOOR CHECK-IN DESK
@@ -104,37 +145,51 @@ export default function StaffCheckInView({ events, staffUser, onRefresh }) {
           )}
         </div>
 
-        <p className="text-xs text-slate-500 mb-6">
-          Select the active event, then scan or type the attendee's ticket code.
+        <p className="text-xs text-slate-500 mb-5">
+          Select the active event, then scan or upload a QR ticket image or type the code manually.
         </p>
 
-        <form onSubmit={handleCheckIn} className="space-y-4">
+        <div className="mb-5">
+          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            Active event
+          </label>
+          <select
+            value={selectedEventId}
+            onChange={(e) => {
+              setSelectedEventId(e.target.value);
+              setScanResult(null);
+            }}
+            className="w-full px-3.5 py-2.5 text-sm bg-white rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-[#0077E6]"
+          >
+            {events.map((ev) => (
+              <option key={ev.id} value={ev.id}>
+                {ev.title} ({formatCebuDate(ev.starts_at)})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <QrCameraScanner
+          cameraOpen={cameraOpen}
+          busy={scanBusy}
+          onToggleCamera={() => {
+            if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+            setScanBusy(false);
+            setCameraOpen((prev) => !prev);
+          }}
+          onScanCode={(code) => processTicketCode(code, true)}
+        />
+
+        {/* Manual Code Entry Fallback */}
+        <form onSubmit={handleCheckIn} className="space-y-3">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Active event
+              Or enter ticket code manually
             </label>
-            <select
-              value={selectedEventId}
-              onChange={(e) => {
-                setSelectedEventId(e.target.value);
-                setScanResult(null);
-              }}
-              className="w-full px-3.5 py-2.5 text-sm bg-white rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-[#0077E6]"
-            >
-              {events.map((ev) => (
-                <option key={ev.id} value={ev.id}>
-                  {ev.title} ({formatCebuDate(ev.starts_at)})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">Ticket code</label>
             <div className="flex gap-2">
               <input
                 ref={inputRef}
-                autoFocus
+                autoFocus={!cameraOpen}
                 type="text"
                 value={ticketCode}
                 onChange={(e) => setTicketCode(e.target.value.toUpperCase())}

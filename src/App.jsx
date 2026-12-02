@@ -17,6 +17,7 @@ import StaffDashboardView from './components/staff/StaffDashboardView.jsx';
 import StaffCheckInView from './components/staff/StaffCheckInView.jsx';
 import StaffAttendeesView from './components/staff/StaffAttendeesView.jsx';
 import StaffEventsView from './components/staff/StaffEventsView.jsx';
+import StaffAuditLogView from './components/staff/StaffAuditLogView.jsx';
 
 export default function App() {
   const [view, setView] = useState(() => {
@@ -26,6 +27,7 @@ export default function App() {
     if (p === '/staff/checkin') return 'staff-checkin';
     if (p === '/staff/attendees') return 'staff-attendees';
     if (p === '/staff/events') return 'staff-events';
+    if (p === '/staff/audit') return 'staff-audit';
     if (p === '/lookup') return 'lookup';
     return 'events';
   });
@@ -105,13 +107,26 @@ export default function App() {
     view === 'staff-dashboard' ||
     view === 'staff-checkin' ||
     view === 'staff-attendees' ||
-    view === 'staff-events';
+    view === 'staff-events' ||
+    view === 'staff-audit';
+
+  const isOrganizer = staffUser?.role === 'organizer';
 
   useEffect(() => {
-    if (!checkingAuth && isStaffView && !staffUser) {
+    if (checkingAuth) return;
+    if (isStaffView && !staffUser) {
       navigate('staff-login', '/staff/login');
+      return;
     }
-  }, [checkingAuth, isStaffView, staffUser]);
+    // Restrict Door Staff to Check-in Desk and Attendee List only
+    if (
+      staffUser &&
+      !isOrganizer &&
+      (view === 'staff-dashboard' || view === 'staff-events' || view === 'staff-audit')
+    ) {
+      navigate('staff-checkin', '/staff/checkin');
+    }
+  }, [checkingAuth, isStaffView, staffUser, isOrganizer, view]);
 
   const filteredEvents = events.filter((ev) => {
     const q = eventSearch.trim().toLowerCase();
@@ -174,12 +189,16 @@ export default function App() {
               onLoggedIn={async (user) => {
                 setStaffUser(user);
                 await loadStaffEvents();
-                navigate('staff-dashboard', '/staff/dashboard');
+                if (user.role === 'organizer') {
+                  navigate('staff-dashboard', '/staff/dashboard');
+                } else {
+                  navigate('staff-checkin', '/staff/checkin');
+                }
               }}
             />
           )}
 
-          {view === 'staff-dashboard' && staffUser && (
+          {view === 'staff-dashboard' && staffUser && isOrganizer && (
             <StaffDashboardView
               events={staffEvents}
               onRefresh={refreshAllEvents}
@@ -196,12 +215,18 @@ export default function App() {
           )}
 
           {view === 'staff-attendees' && staffUser && (
-            <StaffAttendeesView events={staffEvents} onRefresh={refreshAllEvents} />
+            <StaffAttendeesView
+              events={staffEvents}
+              staffUser={staffUser}
+              onRefresh={refreshAllEvents}
+            />
           )}
 
-          {view === 'staff-events' && staffUser && (
+          {view === 'staff-events' && staffUser && isOrganizer && (
             <StaffEventsView events={staffEvents} onRefresh={refreshAllEvents} />
           )}
+
+          {view === 'staff-audit' && staffUser && isOrganizer && <StaffAuditLogView />}
         </main>
       </div>
 

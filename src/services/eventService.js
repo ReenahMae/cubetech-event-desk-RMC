@@ -106,3 +106,7 @@ export async function undoCheckIn(regId) {
     method: 'POST',
   });
 }
+
+export async function getAuditLogs() {
+  return apiFetch('/api/staff/audit-logs');
+}
